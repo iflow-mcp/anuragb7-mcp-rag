@@ -3,7 +3,7 @@ import chromadb
 from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
 from langchain_openai import OpenAIEmbeddings
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import uuid
@@ -19,10 +19,30 @@ class RAGDocumentStore:
     def __init__(self):
         self.config = Config()
         self._initialize_vector_db()
-        self._initialize_embeddings()
+        self.embeddings = None
+        self.sentence_model = None
+        self.embed_function = None
         self._initialize_text_splitter()
         self.documents_metadata = {}
-        logger.info("RAG Document Store initialized")
+        logger.info("RAG Document Store initialized (embeddings deferred)")
+    
+    def _ensure_embeddings_initialized(self):
+        """Lazy initialization of embeddings"""
+        if self.embed_function is not None:
+            return
+        
+        try:
+            if self.config.USE_OPENAI_EMBEDDINGS and self.config.OPENAI_API_KEY:
+                self.embeddings = OpenAIEmbeddings(api_key=self.config.OPENAI_API_KEY,base_url=self.config.BASE_URL,model=self.config.EMBEDDING_MODEL)
+                self.embed_function = self._openai_embed
+                logger.info("Using OpenAI embeddings")
+            else:
+                self.sentence_model = SentenceTransformer("all-MiniLM-L6-v2")
+                self.embed_function = self._sentence_transformer_embed
+                logger.info(f"Using SentenceTransformer: {self.config.EMBEDDING_MODEL}")
+        except Exception as e:
+            logger.error(f"Failed to initialize embeddings: {e}")
+            raise
     
     def _initialize_vector_db(self):
         """Initialize ChromaDB"""
@@ -39,21 +59,6 @@ class RAGDocumentStore:
             logger.info(f"Vector database initialized at {self.config.VECTOR_DB_PATH}")
         except Exception as e:
             logger.error(f"Failed to initialize vector database: {e}")
-            raise
-    
-    def _initialize_embeddings(self):
-        """Initialize embedding model"""
-        try:
-            if self.config.USE_OPENAI_EMBEDDINGS and self.config.OPENAI_API_KEY:
-                self.embeddings = OpenAIEmbeddings(api_key=self.config.OPENAI_API_KEY,base_url=self.config.BASE_URL,model=self.config.EMBEDDING_MODEL)
-                self.embed_function = self._openai_embed
-                logger.info("Using OpenAI embeddings")
-            else:
-                self.sentence_model = SentenceTransformer("all-MiniLM-L6-v2")
-                self.embed_function = self._sentence_transformer_embed
-                logger.info(f"Using SentenceTransformer: {self.config.EMBEDDING_MODEL}")
-        except Exception as e:
-            logger.error(f"Failed to initialize embeddings: {e}")
             raise
     
     def _initialize_text_splitter(self):
@@ -76,6 +81,8 @@ class RAGDocumentStore:
     async def _openai_embed(self, texts: List[str]) -> List[List[float]]:
         """Create embeddings using OpenAI with T-Systems batch size limits"""
         try:
+            # T-Systems has a batch size limit of 128
+            max_batch_size = 100  # Use 100 to be safe
             # T-Systems has a batch size limit of 128
             max_batch_size = 100  # Use 100 to be safe
             all_embeddings = []
@@ -194,6 +201,7 @@ class RAGDocumentStore:
                 return {"error": "No content chunks created"}
             
             # Create embeddings (already batched)
+            self._ensure_embeddings_initialized()
             embeddings = await self.embed_function(chunks) if asyncio.iscoroutinefunction(self.embed_function) else self.embed_function(chunks)
             
             # Prepare data for ChromaDB
@@ -283,7 +291,8 @@ class RAGDocumentStore:
         try:
             logger.info(f"Performing semantic search: '{query}' (n_results={n_results})")
             
-            # Create query embedding
+            self._ensure_embeddings_initialized()
+            query_embedding = await self.embed_function([query]) if asyncio.iscoroutinefunction(self.embed_function) else self.embed_function([query])
             query_embedding = await self.embed_function([query]) if asyncio.iscoroutinefunction(self.embed_function) else self.embed_function([query])
             
             # Prepare filters

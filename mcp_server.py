@@ -27,9 +27,16 @@ logger = logging.getLogger(__name__)
 # Initialize MCP server
 mcp = FastMCP("RAGLargeFileProcessor")
 
-# Global RAG store
-rag_store = RAGDocumentStore()
+# Global RAG store (lazy initialized)
+rag_store = None
 
+def get_rag_store():
+    """Get or create RAG store"""
+    global rag_store
+    if rag_store is None:
+        from rag_store import RAGDocumentStore
+        rag_store = RAGDocumentStore()
+    return rag_store
 # @mcp.tool()
 # async def upload_documents_with_rag(file_paths: List[str]) -> Dict[str, Any]:
 #     """
@@ -534,3 +541,11 @@ async def clear_document_store() -> Dict[str, Any]:
 if __name__ == "__main__":
     logger.info("Starting RAG Large File MCP Server...")
     mcp.run(transport="stdio")
+
+def main():
+    """Main entry point for the MCP server"""
+    logger.info("Starting RAG Large File MCP Server...")
+    mcp.run(transport="stdio")
+
+if __name__ == "__main__":
+    main()
